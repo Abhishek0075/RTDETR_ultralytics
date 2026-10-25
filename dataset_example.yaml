@@ -1,0 +1,17 @@
+# Dataset configuration template for RT-DETR / YOLO detection tasks
+# Usage:
+#   python train_rtdetr.py --data dataset_example.yaml
+
+# Path to dataset root directory (absolute or relative to current working dir)
+path: /path/to/dataset
+
+# Train / val / test image directories (relative to 'path')
+train: images/train
+val: images/val
+test: images/test # optional
+
+# Classes dictionary: id: class_name
+names:
+  0: class_1
+  1: class_2
+  2: class_3
