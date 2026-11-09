@@ -1621,7 +1621,21 @@ class RTDETRDecoder(nn.Module):
         self.num_decoder_layers = ndl
 
         # Backbone feature projection
-        self.input_proj = nn.ModuleList(nn.Sequential(nn.Conv2d(x, hd, 1, bias=False), nn.BatchNorm2d(hd)) for x in ch)
+        self.input_proj = nn.ModuleList(
+            nn.Sequential(
+                nn.Conv2d(x, hd, 1, bias=False),
+                nn.BatchNorm2d(hd),
+            )
+            for x in ch
+        )
+        # Background Attention Module.
+        self.background_logits = None
+
+        # One learnable attention strength per feature level (starts near 0.05 via sigmoid).
+        self.bg_attention_alpha = nn.Parameter(
+            torch.full((self.nl,), -3.0)
+        )
+        
         # NOTE: simplified version but it's not consistent with .pt weights.
         # self.input_proj = nn.ModuleList(Conv(x, hd, act=False) for x in ch)
 
@@ -1669,6 +1683,12 @@ class RTDETRDecoder(nn.Module):
         # Input projection and embedding
         feats, shapes = self._get_encoder_input(x)
 
+        if x[0].shape[0] > 1 and not hasattr(self, "_real_shape_debug_done"):
+            print("\nActual RT-DETR decoder feature shapes:")
+            for i, feature in enumerate(x):
+                print(f"Feature {i}: {feature.shape}")
+            self._real_shape_debug_done = True
+            
         # Prepare denoising training
         dn_embed, dn_bbox, attn_mask, dn_meta = get_cdn_group(
             batch,
@@ -1773,20 +1793,43 @@ class RTDETRDecoder(nn.Module):
             feats (torch.Tensor): Processed features.
             shapes (list): List of feature map shapes.
         """
-        # Get projection features
-        x = [self.input_proj[i](feat) for i, feat in enumerate(x)]
-        # Get encoder inputs
+
+        # Project backbone features.
+        x = [
+            self.input_proj[i](feat)
+            for i, feat in enumerate(x)
+        ]
+
+        # Apply background attention when logits are available.
+        if self.background_logits is not None:
+            bg_prob = self.background_logits.sigmoid()
+
+            for i, feat in enumerate(x):
+                bg_attention = F.interpolate(
+                    bg_prob,
+                    size=feat.shape[-2:],
+                    mode="bilinear",
+                    align_corners=False,
+                )
+
+                alpha = self.bg_attention_alpha[i].sigmoid()
+
+                feat = feat * (1.0 - alpha * bg_attention)
+                x[i] = feat
+
+        # Flatten and concatenate features.
         feats = []
         shapes = []
+
         for feat in x:
             h, w = feat.shape[2:]
-            # [b, c, h, w] -> [b, h*w, c]
-            feats.append(feat.flatten(2).permute(0, 2, 1))
-            # [nl, 2]
+            feats.append(
+                feat.flatten(2).permute(0, 2, 1)
+            )
             shapes.append([h, w])
 
-        # [b, h*w, c]
         feats = torch.cat(feats, 1)
+
         return feats, shapes
 
     def _get_decoder_input(
