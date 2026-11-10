@@ -5,11 +5,22 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from ultralytics.nn.tasks import RTDETRDetectionModel
-from ultralytics.nn.modules import BackgroundEncoder
+from ultralytics.nn.modules import BackgroundAttentionModule
 
 
 class BackgroundRTDETRDetectionModel(RTDETRDetectionModel):
-    """RT-DETR with an auxiliary background prediction branch."""
+    """RT-DETR with an auxiliary background prediction branch.
+
+    The background encoder architecture is configurable via YAML keys:
+        bam_in_channels  (int, default 128): channels of P2 (layer 1) feature map.
+        bam_out_channels (int, default 256): context feature channels fed to background_head.
+        bam_num_blocks   (int, default 4):   number of RFCBAMConv blocks.
+
+    Example YAML snippet:
+        bam_in_channels: 128
+        bam_out_channels: 256
+        bam_num_blocks: 4
+    """
 
     def __init__(
         self,
@@ -32,20 +43,27 @@ class BackgroundRTDETRDetectionModel(RTDETRDetectionModel):
                 self.yaml.get("nc", 80),
             )
 
+        # Read BAM configuration from YAML (or use defaults)
+        bam_in  = self.yaml.get("bam_in_channels", 128)
+        bam_out = self.yaml.get("bam_out_channels", 256)
+        bam_n   = self.yaml.get("bam_num_blocks",   4)
+
         # Ensure layer 1 feature map is retained in y[1] for background encoder
         if 1 not in self.save:
             self.save.append(1)
             self.save.sort()
 
-        # Shallow backbone feature: 128 channels at P2 resolution.
-        self.background_encoder = BackgroundEncoder(
-            in_channels=128,
-            hidden_channels=256,
+        # Background Attention Module: Conv3x3 -> [RFCBAMConv] x bam_num_blocks -> AvgPool4x4
+        self.background_encoder = BackgroundAttentionModule(
+            in_channels=bam_in,
+            out_channels=bam_out,
+            num_blocks=bam_n,
+            downsample=True,
         )
 
-        # Predict background probability.
+        # Predict background probability: [B, bam_out, 40, 40] -> [B, 1, 40, 40]
         self.background_head = nn.Conv2d(
-            256,
+            bam_out,
             1,
             kernel_size=1,
         )

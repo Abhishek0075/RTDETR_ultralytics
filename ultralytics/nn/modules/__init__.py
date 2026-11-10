@@ -15,7 +15,7 @@ Examples:
     >>> torch.onnx.export(m, x, f)
     >>> subprocess.run(f"onnxslim {f} {f} && open {f}", shell=True, check=True)  # pip install onnxslim
 """
-from .background import BackgroundEncoder
+from .background import BackgroundAttentionModule, BackgroundEncoder, RFCBAMConv, SE
 from .block import (
     C1,
     C2,
@@ -108,7 +108,10 @@ from .transformer import (
 )
 
 __all__ = (
+    "BackgroundAttentionModule",
     "BackgroundEncoder",
+    "RFCBAMConv",
+    "SE",
     "AIFI",
     "C1",
     "C2",

@@ -32,6 +32,8 @@ from ultralytics.nn.modules import (
     A2C2f,
     AConv,
     ADown,
+    BackgroundAttentionModule,
+    BackgroundEncoder,
     Bottleneck,
     BottleneckCSP,
     C2f,
@@ -67,8 +69,10 @@ from ultralytics.nn.modules import (
     RepNCSPELAN4,
     RepVGGDW,
     ResNetLayer,
+    RFCBAMConv,
     RTDETRDecoder,
     SCDown,
+    SE,
     Segment,
     Segment26,
     SemanticSegment,
@@ -2263,6 +2267,10 @@ def parse_model(d, ch, verbose=True):
             c2 = args[0]
             c1 = ch[f]
             args = [*args[1:]]
+        elif m in frozenset({BackgroundAttentionModule, BackgroundEncoder, RFCBAMConv}):
+            c1 = ch[f]
+            c2 = args[0] if len(args) > 0 else c1
+            args = [c1, *args]
         else:
             c2 = ch[f]
 
