@@ -35,20 +35,36 @@ class BackgroundRTDETR(RTDETR):
 
     def __init__(self, model="rtdetr-l.pt", bg_loss_weight=1.0) -> None:
         super().__init__(model=model)
-        # If loaded from a stock RT-DETR checkpoint (.pt), convert to BackgroundRTDETRDetectionModel
-        if not isinstance(self.model, BackgroundRTDETRDetectionModel) and isinstance(self.model, RTDETRDetectionModel):
+
+        if not isinstance(self.model, BackgroundRTDETRDetectionModel):
+
+            print("Converting loaded model to BackgroundRTDETRDetectionModel...")
+
+            cfg = getattr(self.model, "yaml", None) or "rtdetr-l.yaml"
+            nc = getattr(self.model, "nc", 80)
+            names = getattr(self.model, "names", None)
+
             bg_model = BackgroundRTDETRDetectionModel(
-                cfg=getattr(self.model, "yaml", "rtdetr-l.yaml"),
-                nc=getattr(self.model, "nc", 80),
+                cfg=cfg,
+                nc=nc,
+                ch=3,
                 verbose=False,
             )
+
+            # Transfer pretrained detection weights.
             bg_model.load(self.model)
-            bg_model.names = getattr(self.model, "names", bg_model.names)
-            bg_model.yaml = getattr(self.model, "yaml", bg_model.yaml)
+
+            if names is not None:
+                bg_model.names = names
+
             self.model = bg_model
 
-        if hasattr(self.model, "bg_loss_weight"):
-            self.model.bg_loss_weight = bg_loss_weight
+        self.model.bg_loss_weight = bg_loss_weight
+
+        print("Loaded model:", type(self.model).__name__)
+        print("Background encoder:", hasattr(self.model, "background_encoder"))
+        print("Background head:", hasattr(self.model, "background_head"))
+        print("Background loss weight:", self.model.bg_loss_weight)
 
     @property
     def task_map(self):
