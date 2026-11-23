@@ -157,3 +157,21 @@ class BackgroundAttentionModule(nn.Module):
 
 # Backward-compatible alias
 BackgroundEncoder = BackgroundAttentionModule
+
+class BackgroundFeatureFusion(nn.Module):
+    """Fuse projected P4 features with BAM background context."""
+
+    def forward(self, x):
+        if not isinstance(x, (list, tuple)) or len(x) != 2:
+            raise ValueError("Expected [p4_feature, background_feature].")
+
+        p4, background = x
+
+        if p4.shape != background.shape:
+            raise ValueError(
+                f"Feature shapes must match: P4={p4.shape}, "
+                f"background={background.shape}"
+            )
+
+        return p4 + background
+        

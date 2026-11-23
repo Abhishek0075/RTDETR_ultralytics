@@ -34,6 +34,7 @@ from ultralytics.nn.modules import (
     ADown,
     BackgroundAttentionModule,
     BackgroundEncoder,
+    BackgroundFeatureFusion,
     Bottleneck,
     BottleneckCSP,
     C2f,
@@ -2267,7 +2268,18 @@ def parse_model(d, ch, verbose=True):
             c2 = args[0]
             c1 = ch[f]
             args = [*args[1:]]
-        elif m in frozenset({BackgroundAttentionModule, BackgroundEncoder, RFCBAMConv}):
+        elif m is BackgroundFeatureFusion:
+            c2 = ch[f[0]]
+            if ch[f[0]] != ch[f[1]]:
+                raise ValueError(
+                    "BackgroundFeatureFusion requires matching input channels."
+                )
+            args = []
+        elif m in frozenset({
+            BackgroundAttentionModule,
+            BackgroundEncoder,
+            RFCBAMConv,
+        }):
             c1 = ch[f]
             c2 = args[0] if len(args) > 0 else c1
             args = [c1, *args]

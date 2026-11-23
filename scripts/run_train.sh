@@ -1,0 +1,2 @@
+yolo detect train model=/Data3/Abhishek/new_work/ultralytics/ultralytics/cfg/models/rt-detr/rtdetr-resnet50.yaml data=coco.yaml epochs=300 batch=4 device=5  project=/Data3/Abhishek/new_work/experiments/coco name=baseline300
+yolo detect train model=/Data3/Abhishek/new_work/ultralytics/ultralytics/cfg/models/rt-detr/rtdetr-resnet50-bam.yaml data=coco.yaml epochs=300 batch=4 device=5 project=/Data3/Abhishek/new_work/experiments/coco name=background300
