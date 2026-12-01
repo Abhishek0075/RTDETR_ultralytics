@@ -15,14 +15,14 @@ Examples:
     >>> torch.onnx.export(m, x, f)
     >>> subprocess.run(f"onnxslim {f} {f} && open {f}", shell=True, check=True)  # pip install onnxslim
 """
+
 from .background import (
+    SE,
     BackgroundAttentionModule,
     BackgroundEncoder,
     BackgroundFeatureFusion,
     RFCBAMConv,
-    SE,
 )
-
 from .block import (
     C1,
     C2,
@@ -115,11 +115,6 @@ from .transformer import (
 )
 
 __all__ = (
-    "BackgroundAttentionModule",
-    "BackgroundEncoder",
-    "RFCBAMConv",
-    "SE",
-    "BackgroundFeatureFusion",
     "AIFI",
     "C1",
     "C2",
@@ -134,6 +129,7 @@ __all__ = (
     "OBB",
     "OBB26",
     "PSA",
+    "SE",
     "SPP",
     "SPPELAN",
     "SPPF",
@@ -142,6 +138,9 @@ __all__ = (
     "ADown",
     "Attention",
     "BNContrastiveHead",
+    "BackgroundAttentionModule",
+    "BackgroundEncoder",
+    "BackgroundFeatureFusion",
     "Bottleneck",
     "BottleneckCSP",
     "C2f",
@@ -182,6 +181,7 @@ __all__ = (
     "Pose",
     "Pose26",
     "Proto",
+    "RFCBAMConv",
     "RTDETRDecoder",
     "RepC3",
     "RepConv",

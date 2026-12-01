@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import torch
-import torch.nn as nn
+from torch import nn
 
 try:
     from einops import rearrange
@@ -35,8 +35,8 @@ class SE(nn.Module):
 class RFCBAMConv(nn.Module):
     """Receptive-Field Attention Convolution with CBAM (RFCBAMConv).
 
-    Combines Channel Attention (SE) and Receptive Field Attention (RFA)
-    with kernel-window spatial unfolding and folding convolution.
+    Combines Channel Attention (SE) and Receptive Field Attention (RFA) with kernel-window spatial unfolding and folding
+    convolution.
     """
 
     def __init__(self, in_channel: int, out_channel: int, kernel_size: int = 3, stride: int = 1):
@@ -90,10 +90,7 @@ class RFCBAMConv(nn.Module):
             )
         else:
             generate_feature = (
-                generate_feature.view(b, c, k, k, h, w)
-                .permute(0, 1, 4, 2, 5, 3)
-                .contiguous()
-                .view(b, c, h * k, w * k)
+                generate_feature.view(b, c, k, k, h, w).permute(0, 1, 4, 2, 5, 3).contiguous().view(b, c, h * k, w * k)
             )
 
         unfold_feature = generate_feature * channel_attention
@@ -105,7 +102,7 @@ class RFCBAMConv(nn.Module):
 
 
 class BackgroundAttentionModule(nn.Module):
-    """Background Attention Module (BAM) from the paper:
+    """Background Attention Module (BAM) from the paper:.
 
     Structure:
         Conv2d 3x3 -> [RFCBAMConv] x 4 -> (optional pooling)
@@ -134,10 +131,7 @@ class BackgroundAttentionModule(nn.Module):
 
         # 4x RFCBAMConv Block stack
         self.blocks = nn.Sequential(
-            *[
-                RFCBAMConv(out_channels, out_channels, kernel_size=3, stride=1)
-                for _ in range(num_blocks)
-            ]
+            *[RFCBAMConv(out_channels, out_channels, kernel_size=3, stride=1) for _ in range(num_blocks)]
         )
 
         # Optional pooling (used when downsampling P2 stride 4 to context stride 16)
@@ -147,9 +141,7 @@ class BackgroundAttentionModule(nn.Module):
         if x.ndim != 4:
             raise ValueError(f"Expected BCHW feature tensor, got shape {tuple(x.shape)}")
         if x.shape[1] != self.in_channels:
-            raise ValueError(
-                f"Expected {self.in_channels} input channels, got {x.shape[1]}."
-            )
+            raise ValueError(f"Expected {self.in_channels} input channels, got {x.shape[1]}.")
         x = self.stem(x)
         x = self.blocks(x)
         return self.pool(x)
@@ -157,6 +149,7 @@ class BackgroundAttentionModule(nn.Module):
 
 # Backward-compatible alias
 BackgroundEncoder = BackgroundAttentionModule
+
 
 class BackgroundFeatureFusion(nn.Module):
     """Fuse projected P4 features with BAM background context."""
@@ -168,10 +161,6 @@ class BackgroundFeatureFusion(nn.Module):
         p4, background = x
 
         if p4.shape != background.shape:
-            raise ValueError(
-                f"Feature shapes must match: P4={p4.shape}, "
-                f"background={background.shape}"
-            )
+            raise ValueError(f"Feature shapes must match: P4={p4.shape}, background={background.shape}")
 
         return p4 + background
-        
