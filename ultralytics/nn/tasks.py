@@ -1044,58 +1044,148 @@ class RTDETRDetectionModel(DetectionModel):
         return remapped
 
     def init_criterion(self):
-        """Initialize the loss criterion for the RTDETRDetectionModel."""
-        from ultralytics.models.utils.loss import RTDETRDetectionLoss
 
-        return RTDETRDetectionLoss(nc=self.nc, use_vfl=True)
+        from ultralytics.models.utils.loss import (
+            RTDETRDetectionLoss
+        )
+
+        return RTDETRDetectionLoss(
+            nc=self.nc,
+            use_vfl=True,
+            infonce_weight=self.yaml.get(
+                "infonce_weight", 0.1
+            ),
+            temperature=self.yaml.get(
+                "infonce_temperature", 0.07
+            )
+        )
 
     def loss(self, batch, preds=None):
-        """Compute the loss for the given batch of data.
 
-        Args:
-            batch (dict): Dictionary containing image and label data.
-            preds (tuple, optional): Precomputed model predictions.
-
-        Returns:
-            loss (torch.Tensor): Total loss value.
-            loss_items (dict): Main three detached losses in a dict.
-        """
         if getattr(self, "criterion", None) is None:
             self.criterion = self.init_criterion()
 
         img = batch["img"]
-        # NOTE: preprocess gt_bbox and gt_labels to list.
+
         bs = img.shape[0]
+
         batch_idx = batch["batch_idx"]
-        gt_groups = [(batch_idx == i).sum().item() for i in range(bs)]
+
+        gt_groups = [
+            (batch_idx == i).sum().item()
+            for i in range(bs)
+        ]
+
         targets = {
-            "cls": batch["cls"].to(img.device, dtype=torch.long).view(-1),
-            "bboxes": batch["bboxes"].to(device=img.device),
-            "batch_idx": batch_idx.to(img.device, dtype=torch.long).view(-1),
+            "cls": batch["cls"].to(
+                img.device, dtype=torch.long
+            ).view(-1),
+
+            "bboxes": batch["bboxes"].to(
+                device=img.device
+            ),
+
+            "batch_idx": batch_idx.to(
+                img.device, dtype=torch.long
+            ).view(-1),
+
             "gt_groups": gt_groups,
         }
 
         if preds is None:
-            preds = self.predict(img, batch=targets)
-        dec_bboxes, dec_scores, enc_bboxes, enc_scores, dn_meta = preds if self.training else preds[1]
-        if dn_meta is None:
-            dn_bboxes, dn_scores = None, None
+            preds = self.predict(
+                img, batch=targets
+            )
+
+        # New: extract query embeddings
+        query_features = None
+
+        if self.training:
+
+            (
+                dec_bboxes,
+                dec_scores,
+                enc_bboxes,
+                enc_scores,
+                dn_meta,
+                query_features
+            ) = preds
+
         else:
-            dn_bboxes, dec_bboxes = torch.split(dec_bboxes, dn_meta["dn_num_split"], dim=2)
-            dn_scores, dec_scores = torch.split(dec_scores, dn_meta["dn_num_split"], dim=2)
 
-        dec_bboxes = torch.cat([enc_bboxes.unsqueeze(0), dec_bboxes])  # (7, bs, 300, 4)
-        dec_scores = torch.cat([enc_scores.unsqueeze(0), dec_scores])
+            (
+                dec_bboxes,
+                dec_scores,
+                enc_bboxes,
+                enc_scores,
+                dn_meta
+            ) = preds[1]
 
+        # Remove denoising queries
+        if dn_meta is None:
+
+            dn_bboxes = None
+            dn_scores = None
+
+        else:
+
+            dn_bboxes, dec_bboxes = torch.split(
+                dec_bboxes,
+                dn_meta["dn_num_split"],
+                dim=2
+            )
+
+            dn_scores, dec_scores = torch.split(
+                dec_scores,
+                dn_meta["dn_num_split"],
+                dim=2
+            )
+
+            # New: remove denoising embeddings
+            if query_features is not None:
+
+                _, query_features = torch.split(
+                    query_features,
+                    dn_meta["dn_num_split"],
+                    dim=1
+                )
+
+        if query_features is not None:
+
+            assert (
+                query_features.shape[:2]
+                == dec_bboxes[-1].shape[:2]
+            ), "Query feature shape mismatch"
+
+        # Existing encoder and decoder outputs
+        dec_bboxes = torch.cat([
+            enc_bboxes.unsqueeze(0),
+            dec_bboxes
+        ])
+
+        dec_scores = torch.cat([
+            enc_scores.unsqueeze(0),
+            dec_scores
+        ])
+
+        # Updated criterion call
         loss = self.criterion(
-            (dec_bboxes, dec_scores), targets, dn_bboxes=dn_bboxes, dn_scores=dn_scores, dn_meta=dn_meta
+            (dec_bboxes, dec_scores),
+            targets,
+            dn_bboxes=dn_bboxes,
+            dn_scores=dn_scores,
+            dn_meta=dn_meta,
+            query_features=query_features
         )
-        # NOTE: There are like 12 losses in RTDETR, backward with all losses but only show the main three losses.
+
+        # Your repository uses dictionary logging
         return sum(loss.values()), {
             "giou_loss": loss["loss_giou"].detach(),
             "cls_loss": loss["loss_class"].detach(),
             "l1_loss": loss["loss_bbox"].detach(),
+            "infonce_loss": loss["loss_infonce"].detach(),
         }
+
 
     def predict(self, x, profile=False, batch=None, augment=False, embed=None):
         """Perform a forward pass through the model.

@@ -4,6 +4,10 @@ nc: 80
 scales:
   l: [1.00, 1.00, 1024]
 
+# Contrastive learning parameters
+infonce_weight: 0.1
+infonce_temperature: 0.07
+
 backbone:
   - [-1, 1, ResNetLayer, [3, 64, 1, True, 1]]       # 0
   - [-1, 1, ResNetLayer, [64, 64, 1, False, 3]]    # 1: stride 4

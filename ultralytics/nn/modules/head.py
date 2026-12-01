@@ -1703,23 +1703,56 @@ class RTDETRDecoder(nn.Module):
 
         embed, refer_bbox, enc_bboxes, enc_scores = self._get_decoder_input(feats, shapes, dn_embed, dn_bbox)
 
-        # Decoder
-        dec_bboxes, dec_scores = self.decoder(
-            embed,
-            refer_bbox,
-            feats,
-            shapes,
-            self.dec_bbox_head,
-            self.dec_score_head,
-            self.query_pos_head,
-            attn_mask=attn_mask,
-        )
+        # Capture final decoder query embeddings
+        query_features = []
+
+        def capture_features(module, inputs):
+            query_features.append(inputs[0])
+
+        hook = None
+
+        if self.training:
+            hook = self.dec_score_head[
+                -1
+            ].register_forward_pre_hook(
+                capture_features
+            )
+
+        try:
+            dec_bboxes, dec_scores = self.decoder(
+                embed,
+                refer_bbox,
+                feats,
+                shapes,
+                self.dec_bbox_head,
+                self.dec_score_head,
+                self.query_pos_head,
+                attn_mask=attn_mask,
+            )
+
+        finally:
+            if hook is not None:
+                hook.remove()
+
         if self.training and dn_meta is None:
             # Touch denoising_class_embed so DDP sees it as used when batch has zero GTs.
             dec_bboxes = dec_bboxes + 0 * self.denoising_class_embed.weight.sum()
-        x = dec_bboxes, dec_scores, enc_bboxes, enc_scores, dn_meta
+        x = (
+            dec_bboxes,
+            dec_scores,
+            enc_bboxes,
+            enc_scores,
+            dn_meta
+        )
+
         if self.training:
-            return x
+
+            assert len(query_features) == 1, (
+                "Failed to capture final decoder embeddings"
+            )
+
+            return (*x, query_features[0])
+
         # (bs, num_queries, 4), (bs, num_queries, nc)
         y = self.postprocess(dec_bboxes.squeeze(0), dec_scores.squeeze(0).sigmoid())
         return y if self.export else (y, x)

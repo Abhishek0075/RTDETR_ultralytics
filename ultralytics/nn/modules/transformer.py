@@ -751,6 +751,7 @@ class DeformableTransformerDecoder(nn.Module):
         pos_mlp: nn.Module,
         attn_mask: torch.Tensor | None = None,
         padding_mask: torch.Tensor | None = None,
+        return_features: bool = False,
     ):
         """Perform the forward pass through the entire decoder.
 
@@ -764,35 +765,76 @@ class DeformableTransformerDecoder(nn.Module):
             pos_mlp (nn.Module): MLP generating query position embeddings from reference boxes.
             attn_mask (torch.Tensor, optional): Attention mask.
             padding_mask (torch.Tensor, optional): Padding mask.
+            return_features (bool, optional): Whether to return decoder hidden states.
 
         Returns:
             dec_bboxes (torch.Tensor): Decoded normalized bounding boxes with shape (L, bs, num_queries, 4), where L is
                 num_layers in training and 1 (the `eval_idx` layer) in inference.
             dec_cls (torch.Tensor): Classification logits with shape (L, bs, num_queries, nc).
+            dec_features (torch.Tensor): Decoder hidden states with shape (L, bs, num_queries, hidden_dim).
         """
         output = embed
+
         dec_bboxes = []
         dec_cls = []
+        dec_features = []
+
         last_refined_bbox = None
         refer_bbox = refer_bbox.sigmoid()
+
         for i, layer in enumerate(self.layers):
-            output = layer(output, refer_bbox, feats, shapes, padding_mask, attn_mask, pos_mlp(refer_bbox))
+
+            output = layer(
+                output,
+                refer_bbox,
+                feats,
+                shapes,
+                padding_mask,
+                attn_mask,
+                pos_mlp(refer_bbox),
+            )
+
+            # Capture the decoder hidden representation.
+            # Shape: [B, num_queries, hidden_dim]
+            if return_features:
+                dec_features.append(output)
 
             bbox = bbox_head[i](output)
-            refined_bbox = torch.sigmoid(bbox + inverse_sigmoid(refer_bbox))
+
+            refined_bbox = torch.sigmoid(
+                bbox + inverse_sigmoid(refer_bbox)
+            )
 
             if self.training:
                 dec_cls.append(score_head[i](output))
+
                 if i == 0:
                     dec_bboxes.append(refined_bbox)
                 else:
-                    dec_bboxes.append(torch.sigmoid(bbox + inverse_sigmoid(last_refined_bbox)))
+                    dec_bboxes.append(
+                        torch.sigmoid(
+                            bbox + inverse_sigmoid(last_refined_bbox)
+                        )
+                    )
+
             elif i == self.eval_idx:
                 dec_cls.append(score_head[i](output))
                 dec_bboxes.append(refined_bbox)
                 break
 
             last_refined_bbox = refined_bbox
-            refer_bbox = refined_bbox.detach() if self.training else refined_bbox
 
-        return torch.stack(dec_bboxes), torch.stack(dec_cls)
+            refer_bbox = (
+                refined_bbox.detach()
+                if self.training
+                else refined_bbox
+            )
+
+        dec_bboxes = torch.stack(dec_bboxes)
+        dec_cls = torch.stack(dec_cls)
+
+        if return_features:
+            dec_features = torch.stack(dec_features)
+            return dec_bboxes, dec_cls, dec_features
+
+        return dec_bboxes, dec_cls

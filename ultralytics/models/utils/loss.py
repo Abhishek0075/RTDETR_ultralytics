@@ -14,6 +14,80 @@ from ultralytics.utils.metrics import bbox_iou
 from .ops import HungarianMatcher
 
 
+class InfoNCELoss(nn.Module):
+    """Supervised multi-positive InfoNCE loss."""
+
+    def __init__(self, temperature=0.07):
+        super().__init__()
+        self.temperature = temperature
+
+    def forward(self, features, labels):
+
+        labels = labels.reshape(-1).to(
+            features.device
+        )
+
+        n = features.shape[0]
+
+        if n < 3:
+            return features.float().sum() * 0.0
+
+        # Perform contrastive computation in FP32
+        with torch.autocast(
+            device_type=features.device.type,
+            enabled=False
+        ):
+            features = F.normalize(
+                features.float(), dim=-1
+            )
+
+            logits = (
+                features @ features.T
+            ) / self.temperature
+
+            self_mask = torch.eye(
+                n,
+                dtype=torch.bool,
+                device=features.device
+            )
+
+            same_class = (
+                labels[:, None] == labels[None, :]
+            )
+
+            positive_mask = same_class & ~self_mask
+            negative_mask = ~same_class
+
+            valid = (
+                positive_mask.any(dim=1)
+                & negative_mask.any(dim=1)
+            )
+
+            if not valid.any():
+                return features.sum() * 0.0
+
+            logits = logits.masked_fill(
+                self_mask, float("-inf")
+            )
+
+            log_prob = logits - torch.logsumexp(
+                logits, dim=1, keepdim=True
+            )
+
+            positive_log_prob = log_prob.masked_fill(
+                ~positive_mask, 0.0
+            )
+
+            positive_count = positive_mask.sum(dim=1)
+
+            loss = -(
+                positive_log_prob.sum(dim=1)[valid]
+                / positive_count[valid]
+            ).mean()
+
+        return loss
+
+
 class DETRLoss(nn.Module):
     """DETR (DEtection TRansformer) Loss class for calculating various loss components.
 
@@ -305,45 +379,152 @@ class RTDETRDetectionLoss(DETRLoss):
     an additional denoising training loss when provided with denoising metadata.
     """
 
+    def __init__(
+        self,
+        *args,
+        infonce_weight=0.1,
+        temperature=0.07,
+        **kwargs
+    ):
+        super().__init__(*args, **kwargs)
+
+        self.infonce_weight = infonce_weight
+
+        self.infonce = InfoNCELoss(
+            temperature=temperature
+        )
+
+
+    def _get_infonce_loss(
+        self,
+        query_features,
+        batch,
+        match_indices
+    ):
+        """Extract matched object embeddings."""
+
+        features = []
+        labels = []
+
+        gt_cls = batch["cls"].reshape(-1)
+
+        for i, (query_idx, gt_idx) in enumerate(
+            match_indices
+        ):
+            if query_idx.numel() == 0:
+                continue
+
+            query_idx = query_idx.to(
+                query_features.device
+            )
+
+            gt_idx = gt_idx.to(gt_cls.device)
+
+            features.append(
+                query_features[i, query_idx]
+            )
+
+            labels.append(gt_cls[gt_idx])
+
+        if not features:
+            return query_features.float().sum() * 0.0
+
+        features = torch.cat(features, dim=0)
+        labels = torch.cat(labels, dim=0)
+
+        return self.infonce(features, labels)
+
     def forward(
         self,
-        preds: tuple[torch.Tensor, torch.Tensor],
-        batch: dict[str, Any],
-        dn_bboxes: torch.Tensor | None = None,
-        dn_scores: torch.Tensor | None = None,
-        dn_meta: dict[str, Any] | None = None,
-    ) -> dict[str, torch.Tensor]:
-        """Forward pass to compute detection loss with optional denoising loss.
-
-        Args:
-            preds (tuple[torch.Tensor, torch.Tensor]): Tuple containing predicted bounding boxes and scores.
-            batch (dict[str, Any]): Batch data containing ground truth information.
-            dn_bboxes (torch.Tensor, optional): Denoising bounding boxes.
-            dn_scores (torch.Tensor, optional): Denoising scores.
-            dn_meta (dict[str, Any], optional): Metadata for denoising.
-
-        Returns:
-            (dict[str, torch.Tensor]): Dictionary containing total loss and denoising loss if applicable.
-        """
+        preds,
+        batch,
+        dn_bboxes=None,
+        dn_scores=None,
+        dn_meta=None,
+        query_features=None
+    ):
         pred_bboxes, pred_scores = preds
-        total_loss = super().forward(pred_bboxes, pred_scores, batch)
 
-        # Check for denoising metadata to compute denoising training loss
+        # Reuse final-layer Hungarian matching
+        main_match_indices = None
+
+        use_infonce = (
+            query_features is not None
+            and self.infonce_weight > 0
+        )
+
+        if use_infonce:
+            with torch.no_grad():
+                main_match_indices = self.matcher(
+                    pred_bboxes[-1],
+                    pred_scores[-1],
+                    batch["bboxes"],
+                    batch["cls"],
+                    batch["gt_groups"]
+                )
+
+        # Preserve original detection and auxiliary loss.
+        # See note below regarding matching.
+        total_loss = super().forward(
+            pred_bboxes,
+            pred_scores,
+            batch
+        )
+
+        # Existing denoising loss
         if dn_meta is not None:
-            dn_pos_idx, dn_num_group = dn_meta["dn_pos_idx"], dn_meta["dn_num_group"]
-            assert len(batch["gt_groups"]) == len(dn_pos_idx)
 
-            # Get the match indices for denoising
-            match_indices = self.get_dn_match_indices(dn_pos_idx, dn_num_group, dn_meta["dn_gt_idx"])
+            dn_pos_idx = dn_meta["dn_pos_idx"]
+            dn_num_group = dn_meta["dn_num_group"]
 
-            # Compute the denoising training loss
-            dn_loss = super().forward(dn_bboxes, dn_scores, batch, postfix="_dn", match_indices=match_indices)
+            assert len(batch["gt_groups"]) == len(
+                dn_pos_idx
+            )
+
+            dn_match_indices = self.get_dn_match_indices(
+                dn_pos_idx,
+                dn_num_group,
+                dn_meta["dn_gt_idx"]
+            )
+
+            dn_loss = super().forward(
+                dn_bboxes,
+                dn_scores,
+                batch,
+                postfix="_dn",
+                match_indices=dn_match_indices
+            )
+
             total_loss.update(dn_loss)
+
         else:
-            # If no denoising metadata is provided, set denoising loss to zero
-            total_loss.update({f"{k}_dn": torch.tensor(0.0, device=self.device) for k in total_loss})
+            total_loss.update({
+                f"{k}_dn": torch.tensor(
+                    0.0, device=self.device
+                )
+                for k in total_loss
+            })
+
+        # New InfoNCE loss
+        if use_infonce:
+
+            loss_nce = self._get_infonce_loss(
+                query_features,
+                batch,
+                main_match_indices
+            )
+
+            total_loss["loss_infonce"] = (
+                self.infonce_weight * loss_nce
+            )
+
+        else:
+            total_loss["loss_infonce"] = (
+                pred_scores[..., :0].sum()
+            )
 
         return total_loss
+
 
     @staticmethod
     def get_dn_match_indices(
