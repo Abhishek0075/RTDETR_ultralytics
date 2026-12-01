@@ -5,7 +5,6 @@ from __future__ import annotations
 from ultralytics.models.rtdetr.model import RTDETR
 from ultralytics.models.rtdetr.train import RTDETRTrainer
 from ultralytics.nn.bg_rtdetr import BackgroundRTDETRDetectionModel
-from ultralytics.nn.tasks import RTDETRDetectionModel
 from ultralytics.utils import RANK
 
 
@@ -37,7 +36,6 @@ class BackgroundRTDETR(RTDETR):
         super().__init__(model=model)
 
         if not isinstance(self.model, BackgroundRTDETRDetectionModel):
-
             print("Converting loaded model to BackgroundRTDETRDetectionModel...")
 
             cfg = getattr(self.model, "yaml", None) or "rtdetr-l.yaml"
