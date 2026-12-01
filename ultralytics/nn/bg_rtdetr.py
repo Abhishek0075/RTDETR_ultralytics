@@ -1,11 +1,11 @@
 """RT-DETR with box-complement background supervision."""
 
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
+from torch import nn
 
-from ultralytics.nn.tasks import RTDETRDetectionModel
 from ultralytics.nn.modules import BackgroundAttentionModule
+from ultralytics.nn.tasks import RTDETRDetectionModel
 
 
 class BackgroundRTDETRDetectionModel(RTDETRDetectionModel):
@@ -44,9 +44,9 @@ class BackgroundRTDETRDetectionModel(RTDETRDetectionModel):
             )
 
         # Read BAM configuration from YAML (or use defaults)
-        bam_in  = self.yaml.get("bam_in_channels", 128)
+        bam_in = self.yaml.get("bam_in_channels", 128)
         bam_out = self.yaml.get("bam_out_channels", 256)
-        bam_n   = self.yaml.get("bam_num_blocks",   4)
+        bam_n = self.yaml.get("bam_num_blocks", 4)
 
         # Ensure layer 1 feature map is retained in y[1] for background encoder
         if 1 not in self.save:
@@ -130,8 +130,7 @@ class BackgroundRTDETRDetectionModel(RTDETRDetectionModel):
         width,
         device,
     ):
-        """
-        Create a box-complement background target.
+        """Create a box-complement background target.
 
         1 = outside all ground-truth boxes.
         0 = inside a ground-truth box.
@@ -139,7 +138,6 @@ class BackgroundRTDETRDetectionModel(RTDETRDetectionModel):
         This is a geometric box-complement proxy, not semantic
         background ground truth.
         """
-
         images = batch["img"]
         batch_size = images.shape[0]
 
@@ -154,23 +152,23 @@ class BackgroundRTDETRDetectionModel(RTDETRDetectionModel):
             dtype=torch.float32,
         )
 
-        batch_idx = batch["batch_idx"].to(
-            device=device,
-        ).view(-1).long()
+        batch_idx = (
+            batch["batch_idx"]
+            .to(
+                device=device,
+            )
+            .view(-1)
+            .long()
+        )
 
         if boxes.numel() == 0:
             return target
 
         if boxes.ndim != 2 or boxes.shape[-1] != 4:
-            raise ValueError(
-                f"Expected bboxes with shape [N, 4], "
-                f"got {tuple(boxes.shape)}"
-            )
+            raise ValueError(f"Expected bboxes with shape [N, 4], got {tuple(boxes.shape)}")
 
         if boxes.shape[0] != batch_idx.numel():
-            raise ValueError(
-                "bboxes and batch_idx must have equal lengths."
-            )
+            raise ValueError("bboxes and batch_idx must have equal lengths.")
 
         # Normalized xywh -> normalized xyxy.
         cx, cy, bw, bh = boxes.unbind(dim=1)
@@ -184,9 +182,7 @@ class BackgroundRTDETRDetectionModel(RTDETRDetectionModel):
             image_id = int(batch_idx[i].item())
 
             if image_id < 0 or image_id >= batch_size:
-                raise ValueError(
-                    f"Invalid batch_idx value: {image_id}"
-                )
+                raise ValueError(f"Invalid batch_idx value: {image_id}")
 
             left = max(
                 0,
@@ -218,7 +214,6 @@ class BackgroundRTDETRDetectionModel(RTDETRDetectionModel):
     @staticmethod
     def balanced_background_loss(logits, target):
         """Balance the foreground and background pixel contributions."""
-
         loss = F.binary_cross_entropy_with_logits(
             logits,
             target,
@@ -228,21 +223,14 @@ class BackgroundRTDETRDetectionModel(RTDETRDetectionModel):
         foreground = (target == 0).float()
         background = (target == 1).float()
 
-        fg_loss = (
-            (loss * foreground).sum()
-            / foreground.sum().clamp_min(1)
-        )
+        fg_loss = (loss * foreground).sum() / foreground.sum().clamp_min(1)
 
-        bg_loss = (
-            (loss * background).sum()
-            / background.sum().clamp_min(1)
-        )
+        bg_loss = (loss * background).sum() / background.sum().clamp_min(1)
 
         return 0.5 * (fg_loss + bg_loss)
 
     def loss(self, batch, preds=None):
         """Original RT-DETR loss plus auxiliary background loss."""
-
         if getattr(self, "criterion", None) is None:
             self.criterion = self.init_criterion()
 
@@ -251,24 +239,20 @@ class BackgroundRTDETRDetectionModel(RTDETRDetectionModel):
 
         batch_idx = batch["batch_idx"]
 
-        gt_groups = [
-            (batch_idx == i).sum().item()
-            for i in range(bs)
-        ]
+        gt_groups = [(batch_idx == i).sum().item() for i in range(bs)]
 
         targets = {
-            "cls": batch["cls"].to(
+            "cls": batch["cls"]
+            .to(
                 img.device,
                 dtype=torch.long,
-            ).view(-1),
-
+            )
+            .view(-1),
             "bboxes": batch["bboxes"].to(img.device),
-
             "batch_idx": batch_idx.to(
                 img.device,
                 dtype=torch.long,
             ).view(-1),
-
             "gt_groups": gt_groups,
         }
 
@@ -285,9 +269,7 @@ class BackgroundRTDETRDetectionModel(RTDETRDetectionModel):
         )
 
         if self.background_logits is None:
-            raise RuntimeError(
-                "Background logits were not generated."
-            )
+            raise RuntimeError("Background logits were not generated.")
 
         # Create background target at prediction resolution.
         target = self.make_background_target(
@@ -303,10 +285,7 @@ class BackgroundRTDETRDetectionModel(RTDETRDetectionModel):
             target,
         )
 
-        total_loss = (
-            detection_loss
-            + self.bg_loss_weight * auxiliary_loss
-        )
+        total_loss = detection_loss + self.bg_loss_weight * auxiliary_loss
 
         loss_items["background_loss"] = auxiliary_loss.detach()
 
