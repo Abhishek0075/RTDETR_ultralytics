@@ -1,4 +1,5 @@
 import torch
+
 from ultralytics import RTDETR
 
 model = RTDETR("/Data3/Abhishek/new_work/ultralytics/ultralytics/cfg/models/rt-detr/rtdetr-l-bam.yaml")
