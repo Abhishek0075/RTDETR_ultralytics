@@ -1632,10 +1632,8 @@ class RTDETRDecoder(nn.Module):
         self.background_logits = None
 
         # One learnable attention strength per feature level (starts near 0.05 via sigmoid).
-        self.bg_attention_alpha = nn.Parameter(
-            torch.full((self.nl,), -3.0)
-        )
-        
+        self.bg_attention_alpha = nn.Parameter(torch.full((self.nl,), -3.0))
+
         # NOTE: simplified version but it's not consistent with .pt weights.
         # self.input_proj = nn.ModuleList(Conv(x, hd, act=False) for x in ch)
 
@@ -1688,7 +1686,7 @@ class RTDETRDecoder(nn.Module):
             for i, feature in enumerate(x):
                 print(f"Feature {i}: {feature.shape}")
             self._real_shape_debug_done = True
-            
+
         # Prepare denoising training
         dn_embed, dn_bbox, attn_mask, dn_meta = get_cdn_group(
             batch,
@@ -1793,12 +1791,8 @@ class RTDETRDecoder(nn.Module):
             feats (torch.Tensor): Processed features.
             shapes (list): List of feature map shapes.
         """
-
         # Project backbone features.
-        x = [
-            self.input_proj[i](feat)
-            for i, feat in enumerate(x)
-        ]
+        x = [self.input_proj[i](feat) for i, feat in enumerate(x)]
 
         # Apply background attention when logits are available.
         if self.background_logits is not None:
@@ -1823,9 +1817,7 @@ class RTDETRDecoder(nn.Module):
 
         for feat in x:
             h, w = feat.shape[2:]
-            feats.append(
-                feat.flatten(2).permute(0, 2, 1)
-            )
+            feats.append(feat.flatten(2).permute(0, 2, 1))
             shapes.append([h, w])
 
         feats = torch.cat(feats, 1)
