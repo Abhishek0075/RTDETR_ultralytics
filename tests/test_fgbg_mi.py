@@ -2,7 +2,7 @@
 
 import torch
 
-from ultralytics.models.utils.fgbg_loss import boxes_to_fg_mask, ring_mask
+from ultralytics.models.utils.fgbg_loss import FgBgPrototypeNCELoss, balanced_bce, boxes_to_fg_mask, ring_mask
 
 
 def test_mask_box_covers_expected_cells():
@@ -28,3 +28,49 @@ def test_ring_excludes_fg_and_surrounds_it():
     r = ring_mask(fg, width=1)
     assert r.dtype == torch.bool
     assert not r[0, 0, 4, 4] and r.sum() == 8
+
+
+def _fg(b=2, h=8, w=8):
+    fg = torch.zeros(b, 1, h, w)
+    fg[:, :, 3:5, 3:5] = 1
+    return fg
+
+
+def test_nce_finite_positive_and_grad():
+    z = torch.randn(2, 16, 8, 8, requires_grad=True)
+    loss = FgBgPrototypeNCELoss()(z, _fg())
+    loss.backward()
+    assert torch.isfinite(loss) and loss > 0 and z.grad.abs().sum() > 0
+
+
+def test_nce_separated_lower_than_mixed():
+    torch.manual_seed(0)
+    fg = _fg()
+    z_sep = torch.cat([fg, 1 - fg], 1)  # fg cells (1, 0), bg cells (0, 1)
+    crit = FgBgPrototypeNCELoss()
+    assert crit(z_sep, fg) < crit(torch.randn(2, 2, 8, 8), fg)
+
+
+def test_nce_no_foreground_is_zero_and_finite():
+    z = torch.randn(2, 16, 8, 8, requires_grad=True)
+    loss = FgBgPrototypeNCELoss()(z, torch.zeros(2, 1, 8, 8))
+    loss.backward()
+    assert loss.item() == 0.0 and z.grad is not None
+
+
+def test_nce_single_fg_image_uses_own_prototype():
+    fg = _fg()
+    fg[1] = 0
+    loss = FgBgPrototypeNCELoss()(torch.randn(2, 16, 8, 8), fg)
+    assert torch.isfinite(loss) and loss > 0
+
+
+def test_nce_half_input_finite():
+    loss = FgBgPrototypeNCELoss()(torch.randn(2, 16, 8, 8).half(), _fg())
+    assert torch.isfinite(loss) and loss.dtype == torch.float32
+
+
+def test_balanced_bce_ignores_class_imbalance():
+    fg = _fg()
+    logits = torch.where(fg > 0, 5.0, -5.0)
+    assert balanced_bce(logits, fg) < 0.01 and balanced_bce(-logits, fg) > 4
