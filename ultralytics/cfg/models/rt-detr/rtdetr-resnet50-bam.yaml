@@ -4,6 +4,12 @@ nc: 80
 scales:
   l: [1.00, 1.00, 1024]
 
+# Foreground/background losses on the BAM output (layer 5); weights 0 = off
+bam_layer: 5
+bam_nce_weight: 0.0
+bam_nce_temperature: 0.1
+bam_bce_weight: 0.0
+
 backbone:
   - [-1, 1, ResNetLayer, [3, 64, 1, True, 1]]       # 0
   - [-1, 1, ResNetLayer, [64, 64, 1, False, 3]]    # 1: stride 4

@@ -1,8 +1,14 @@
 # Tests for the BAM foreground/background mutual-information losses.
 
+from pathlib import Path
+
 import torch
+import yaml
 
 from ultralytics.models.utils.fgbg_loss import FgBgPrototypeNCELoss, balanced_bce, boxes_to_fg_mask, ring_mask
+from ultralytics.nn.tasks import RTDETRDetectionModel
+
+BAM_YAML = Path(__file__).parents[1] / "ultralytics/cfg/models/rt-detr/rtdetr-resnet50-bam.yaml"
 
 
 def test_mask_box_covers_expected_cells():
@@ -74,3 +80,42 @@ def test_balanced_bce_ignores_class_imbalance():
     fg = _fg()
     logits = torch.where(fg > 0, 5.0, -5.0)
     assert balanced_bce(logits, fg) < 0.01 and balanced_bce(-logits, fg) > 4
+
+
+def _model(**keys):
+    cfg = yaml.safe_load(BAM_YAML.read_text())
+    cfg.update(dict(bam_layer=5, **keys))
+    m = RTDETRDetectionModel(cfg, nc=1, verbose=False)
+    m.nc = 1  # set by the trainer (set_model_attributes) in real training
+    return m
+
+
+def _batch(bs=2, s=128):
+    return {
+        "img": torch.rand(bs, 3, s, s),
+        "cls": torch.zeros(2, 1),
+        "batch_idx": torch.tensor([0.0, 1.0]),
+        "bboxes": torch.tensor([[0.5, 0.5, 0.1, 0.1], [0.3, 0.3, 0.05, 0.05]]),
+    }
+
+
+def test_bam_nce_trains_bam_params():
+    m = _model(bam_nce_weight=1.0).train()
+    _, items = m.loss(_batch())
+    m.zero_grad()
+    m._last_bam_terms["bam_nce_loss"].backward()
+    assert items["bam_nce_loss"] > 0
+    assert m.model[5].stem[0].weight.grad.abs().sum() > 0
+
+
+def test_eval_loss_has_same_keys():
+    m = _model(bam_nce_weight=1.0, bam_bce_weight=1.0)
+    _, train_items = m.train().loss(_batch())
+    with torch.no_grad():
+        _, val_items = m.eval().loss(_batch())
+    assert set(train_items) == set(val_items) and val_items["bam_nce_loss"] == 0
+
+
+def test_zero_weights_give_zero_terms():
+    _, items = _model().train().loss(_batch())
+    assert items["bam_nce_loss"] == 0 and items["bam_bce_loss"] == 0

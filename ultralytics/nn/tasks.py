@@ -992,6 +992,20 @@ class RTDETRDetectionModel(DetectionModel):
             verbose (bool): Print additional information during initialization.
         """
         super().__init__(cfg=cfg, ch=ch, nc=nc, verbose=verbose)
+        # Optional foreground/background losses on a Background Attention Module output (yaml key `bam_layer`)
+        self.bam_layer = self.yaml.get("bam_layer")
+        self.bam_nce_weight = self.yaml.get("bam_nce_weight", 0.0)
+        self.bam_nce_temperature = self.yaml.get("bam_nce_temperature", 0.1)
+        self.bam_bce_weight = self.yaml.get("bam_bce_weight", 0.0)
+        self._bam_feat = None
+        if self.bam_layer is not None:
+            self.save = sorted(set(self.save) | {self.bam_layer})
+            c = self.model[self.bam_layer].out_channels
+            if self.bam_nce_weight > 0:
+                d = self.yaml.get("bam_proj_dim", 128)
+                self.bam_proj = torch.nn.Sequential(torch.nn.Conv2d(c, c, 1), torch.nn.ReLU(), torch.nn.Conv2d(c, d, 1))
+            if self.bam_bce_weight > 0:
+                self.bam_mask_head = torch.nn.Conv2d(c, 1, 1)
 
     def _remap_cls_by_names(self, csd: dict[str, torch.Tensor], src_model: torch.nn.Module, verbose: bool = True):
         """Remap RT-DETR decoder cls-head rows by class name.
@@ -1090,12 +1104,31 @@ class RTDETRDetectionModel(DetectionModel):
         loss = self.criterion(
             (dec_bboxes, dec_scores), targets, dn_bboxes=dn_bboxes, dn_scores=dn_scores, dn_meta=dn_meta
         )
+        bam = self._bam_losses(targets, bs, img)
         # NOTE: There are like 12 losses in RTDETR, backward with all losses but only show the main three losses.
-        return sum(loss.values()), {
+        return sum(loss.values()) + sum(bam.values()), {
             "giou_loss": loss["loss_giou"].detach(),
             "cls_loss": loss["loss_class"].detach(),
             "l1_loss": loss["loss_bbox"].detach(),
+            **{k: v.detach() for k, v in bam.items()},
         }
+
+    def _bam_losses(self, targets, bs, img):
+        """Return weighted foreground/background losses on the BAM feature map; zeros outside training."""
+        from ultralytics.models.utils.fgbg_loss import FgBgPrototypeNCELoss, balanced_bce, boxes_to_fg_mask
+
+        zero = img.new_zeros(())
+        terms = {"bam_nce_loss": zero, "bam_bce_loss": zero}
+        feat, self._bam_feat = self._bam_feat, None
+        if feat is not None and self.training:
+            fg = boxes_to_fg_mask(targets["bboxes"], targets["batch_idx"], bs, *feat.shape[-2:])
+            if self.bam_nce_weight > 0:
+                nce = FgBgPrototypeNCELoss(self.bam_nce_temperature)(self.bam_proj(feat), fg)
+                terms["bam_nce_loss"] = self.bam_nce_weight * nce
+            if self.bam_bce_weight > 0:
+                terms["bam_bce_loss"] = self.bam_bce_weight * balanced_bce(self.bam_mask_head(feat), fg)
+        self._last_bam_terms = terms
+        return terms
 
     def predict(self, x, profile=False, batch=None, augment=False, embed=None):
         """Perform a forward pass through the model.
@@ -1124,6 +1157,8 @@ class RTDETRDetectionModel(DetectionModel):
                 embeddings.append(torch.nn.functional.adaptive_avg_pool2d(x, (1, 1)).squeeze(-1).squeeze(-1))  # flatten
                 if m.i == max_idx:
                     return torch.unbind(torch.cat(embeddings, 1), dim=0)
+        bam_layer = getattr(self, "bam_layer", None)  # absent on models unpickled from older checkpoints
+        self._bam_feat = y[bam_layer] if self.training and bam_layer is not None else None
         head = self.model[-1]
         x = head([y[j] for j in head.f], batch)  # head inference
         return x
