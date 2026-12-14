@@ -15,77 +15,149 @@ from .ops import HungarianMatcher
 
 
 class InfoNCELoss(nn.Module):
-    """Supervised multi-positive InfoNCE loss."""
+    """
+    Class-aware foreground-background InfoNCE loss.
+
+    Supports both single-class and multi-class
+    object detection.
+
+    Positives:
+        Same-class matched foreground queries.
+
+    Negatives:
+        Different-class foreground queries and
+        unmatched background queries.
+    """
 
     def __init__(self, temperature=0.07):
         super().__init__()
+
+        if temperature <= 0:
+            raise ValueError(
+                "Temperature must be positive"
+            )
+
         self.temperature = temperature
 
-    def forward(self, features, labels):
+    def forward(self, foreground, background, labels):
+
+        n_fg = foreground.shape[0]
+        n_bg = background.shape[0]
 
         labels = labels.reshape(-1).to(
-            features.device
+            device=foreground.device,
+            dtype=torch.long
         )
 
-        n = features.shape[0]
+        if n_fg < 2:
+            return foreground.float().sum() * 0.0
 
-        if n < 3:
-            return features.float().sum() * 0.0
-
-        # Perform contrastive computation in FP32
+        # Disable AMP for numerical stability
         with torch.autocast(
-            device_type=features.device.type,
+            device_type=foreground.device.type,
             enabled=False
         ):
-            features = F.normalize(
-                features.float(), dim=-1
+
+            # Normalize foreground embeddings
+            foreground = F.normalize(
+                foreground.float(),
+                p=2,
+                dim=-1
             )
 
-            logits = (
-                features @ features.T
+            # Normalize background embeddings
+            background = F.normalize(
+                background.float(),
+                p=2,
+                dim=-1
+            )
+
+            # Foreground-to-foreground similarity
+            fg_logits = (
+                foreground @ foreground.T
             ) / self.temperature
 
+            # Foreground-to-background similarity
+            bg_logits = (
+                foreground @ background.T
+            ) / self.temperature
+
+            # Exclude self-comparisons
             self_mask = torch.eye(
-                n,
+                n_fg,
                 dtype=torch.bool,
-                device=features.device
+                device=foreground.device
             )
 
+            # Identify same-class foreground pairs
             same_class = (
                 labels[:, None] == labels[None, :]
             )
 
-            positive_mask = same_class & ~self_mask
+            # Positive pairs
+            positive_mask = (
+                same_class & ~self_mask
+            )
+
+            # Different-class foreground negatives
             negative_mask = ~same_class
 
-            valid = (
-                positive_mask.any(dim=1)
-                & negative_mask.any(dim=1)
+            # Anchors must have at least one positive
+            has_positive = positive_mask.any(dim=1)
+
+            # Negatives can come from either
+            # foreground or background
+            has_negative = (
+                negative_mask.any(dim=1)
+                | (n_bg > 0)
             )
+
+            valid = has_positive & has_negative
 
             if not valid.any():
-                return features.sum() * 0.0
+                return foreground.sum() * 0.0
 
-            logits = logits.masked_fill(
-                self_mask, float("-inf")
+            # Mask self-similarity
+            fg_logits = fg_logits.masked_fill(
+                self_mask,
+                float("-inf")
             )
 
-            log_prob = logits - torch.logsumexp(
-                logits, dim=1, keepdim=True
+            # Combine all candidate similarities
+            all_logits = torch.cat(
+                [fg_logits, bg_logits],
+                dim=1
             )
 
+            # Stable log denominator
+            log_denominator = torch.logsumexp(
+                all_logits,
+                dim=1,
+                keepdim=True
+            )
+
+            # Foreground log probabilities
+            log_prob = fg_logits - log_denominator
+
+            # Retain only positive pairs
             positive_log_prob = log_prob.masked_fill(
-                ~positive_mask, 0.0
+                ~positive_mask,
+                0.0
             )
 
-            positive_count = positive_mask.sum(dim=1)
+            # Number of positives per anchor
+            positive_count = positive_mask.sum(
+                dim=1
+            ).clamp_min(1)
 
+            # Multi-positive InfoNCE
             loss = -(
-                positive_log_prob.sum(dim=1)[valid]
-                / positive_count[valid]
-            ).mean()
+                positive_log_prob.sum(dim=1)
+                / positive_count
+            )
 
-        return loss
+            # Average over valid anchors
+            return loss[valid].mean()
 
 
 class DETRLoss(nn.Module):
@@ -401,38 +473,131 @@ class RTDETRDetectionLoss(DETRLoss):
         batch,
         match_indices
     ):
-        """Extract matched object embeddings."""
+        """
+        Extract matched foreground embeddings,
+        foreground class labels, and unmatched
+        background embeddings.
+        """
 
-        features = []
-        labels = []
+        foreground_features = []
+        background_features = []
+        foreground_labels = []
 
-        gt_cls = batch["cls"].reshape(-1)
+        device = query_features.device
+
+        num_queries = query_features.shape[1]
+
+        gt_cls = batch["cls"].reshape(-1).to(
+            device=device,
+            dtype=torch.long
+        )
+
+        # Maximum background negatives per image
+        max_negatives = 64
 
         for i, (query_idx, gt_idx) in enumerate(
             match_indices
         ):
-            if query_idx.numel() == 0:
-                continue
 
             query_idx = query_idx.to(
-                query_features.device
+                device=device,
+                dtype=torch.long
             )
 
-            gt_idx = gt_idx.to(gt_cls.device)
-
-            features.append(
-                query_features[i, query_idx]
+            gt_idx = gt_idx.to(
+                device=device,
+                dtype=torch.long
             )
 
-            labels.append(gt_cls[gt_idx])
+            # ------------------------------------
+            # 1. Collect foreground query features
+            # ------------------------------------
 
-        if not features:
+            if query_idx.numel() > 0:
+
+                foreground_features.append(
+                    query_features[i, query_idx]
+                )
+
+                foreground_labels.append(
+                    gt_cls[gt_idx]
+                )
+
+            # ------------------------------------
+            # 2. Identify background queries
+            # ------------------------------------
+
+            background_mask = torch.ones(
+                num_queries,
+                dtype=torch.bool,
+                device=device
+            )
+
+            background_mask[query_idx] = False
+
+            bg_idx = torch.where(
+                background_mask
+            )[0]
+
+            # ------------------------------------
+            # 3. Sample background negatives
+            # ------------------------------------
+
+            if bg_idx.numel() > max_negatives:
+
+                perm = torch.randperm(
+                    bg_idx.numel(),
+                    device=device
+                )[:max_negatives]
+
+                bg_idx = bg_idx[perm]
+
+            if bg_idx.numel() > 0:
+
+                background_features.append(
+                    query_features[i, bg_idx]
+                )
+
+        # No foreground objects in this batch
+        if not foreground_features:
+
             return query_features.float().sum() * 0.0
 
-        features = torch.cat(features, dim=0)
-        labels = torch.cat(labels, dim=0)
+        # Combine foreground embeddings
+        foreground = torch.cat(
+            foreground_features,
+            dim=0
+        )
 
-        return self.infonce(features, labels)
+        # Combine foreground class labels
+        labels = torch.cat(
+            foreground_labels,
+            dim=0
+        )
+
+        # Combine background embeddings
+        if background_features:
+
+            background = torch.cat(
+                background_features,
+                dim=0
+            )
+
+        else:
+
+            background = foreground.new_empty(
+                (0, foreground.shape[-1])
+            )
+
+        # Calculate generalized InfoNCE
+        loss = self.infonce(
+            foreground,
+            background,
+            labels
+        )
+
+        return loss
+
 
     def forward(
         self,
