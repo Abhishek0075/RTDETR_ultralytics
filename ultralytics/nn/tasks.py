@@ -1127,7 +1127,6 @@ class RTDETRDetectionModel(DetectionModel):
                 terms["bam_nce_loss"] = self.bam_nce_weight * nce
             if self.bam_bce_weight > 0:
                 terms["bam_bce_loss"] = self.bam_bce_weight * balanced_bce(self.bam_mask_head(feat), fg)
-        self._last_bam_terms = terms
         return terms
 
     def predict(self, x, profile=False, batch=None, augment=False, embed=None):

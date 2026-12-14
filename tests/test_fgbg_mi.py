@@ -1,5 +1,6 @@
 # Tests for the BAM foreground/background mutual-information losses.
 
+import copy
 from pathlib import Path
 
 import torch
@@ -101,10 +102,11 @@ def _batch(bs=2, s=128):
 
 def test_bam_nce_trains_bam_params():
     m = _model(bam_nce_weight=1.0).train()
-    _, items = m.loss(_batch())
-    m.zero_grad()
-    m._last_bam_terms["bam_nce_loss"].backward()
-    assert items["bam_nce_loss"] > 0
+    b = _batch()
+    m.predict(b["img"])  # stores the BAM feature for _bam_losses
+    terms = m._bam_losses({"bboxes": b["bboxes"], "batch_idx": b["batch_idx"].long()}, 2, b["img"])
+    terms["bam_nce_loss"].backward()  # the NCE term alone, without the detection losses
+    assert terms["bam_nce_loss"] > 0
     assert m.model[5].stem[0].weight.grad.abs().sum() > 0
 
 
@@ -119,3 +121,10 @@ def test_eval_loss_has_same_keys():
 def test_zero_weights_give_zero_terms():
     _, items = _model().train().loss(_batch())
     assert items["bam_nce_loss"] == 0 and items["bam_bce_loss"] == 0
+
+
+def test_model_deepcopies_after_train_step():
+    m = _model(bam_nce_weight=1.0, bam_bce_weight=1.0).train()
+    loss, _ = m.loss(_batch())
+    loss.backward()
+    copy.deepcopy(m)  # ModelEMA(model) does this in the trainer's NaN recovery
